@@ -24,7 +24,13 @@ import glob
 import math
 import os
 import sys
+import threading
 import time
+
+try:
+    import winsound            # Windows only: fallback for the warning beeps
+except ImportError:
+    winsound = None
 
 # --- Make sure the carla .egg is importable if needed (safe to leave even with pip install) ---
 try:
@@ -48,7 +54,9 @@ from aeb_logic import AebController, AebState
 # --------------------------------------------------------------------------------------
 # Tunable parameters
 # --------------------------------------------------------------------------------------
-SENSOR_RANGE = 40.0          # meters - obstacle sensor detection range
+SENSOR_RANGE = 80.0          # meters - obstacle sensor range (long enough for oncoming traffic:
+                             # 2.6 s warning at 30 m/s closing speed needs ~78 m)
+SENSOR_HIT_RADIUS = 0.6      # m - half width of the sensor sweep (stays inside the own lane)
 MIN_VALID_DISTANCE = 0.2     # m - readings below this are treated as sensor artefacts
 DETECTION_TIMEOUT = 0.3      # s - forget a detection if no new event arrives within this time
 WINDOW_WIDTH = 960
@@ -56,6 +64,7 @@ WINDOW_HEIGHT = 540
 VEHICLE_BLUEPRINT = 'vehicle.tesla.model3'
 DEBUG = False                 # print every detected obstacle to the console
 SOUND = True                  # warning beeps (set False to mute)
+SOUND_VERSION = 3             # shown at start-up, to check the right file is running
 LOW_BEEP_HZ = 600             # partial braking
 HIGH_BEEP_HZ = 1800           # full braking / accelerator blocked
 
@@ -76,24 +85,33 @@ BLOCKED_TEXT = 'ACCELERATOR BLOCKED BY AEB!'
 
 
 class Beeper:
-    """Generates simple warning tones with pygame.mixer (no sound files needed)."""
+    """Warning tones: winsound on Windows, pygame.mixer elsewhere, otherwise silent."""
 
     def __init__(self):
-        self.enabled = False
+        print('FCW/AEB script, sound version %d' % SOUND_VERSION)
+        self.backend = None
         self.next_beep = 0.0
         if not SOUND:
+            print('sound: muted (SOUND = False)')
             return
-        try:
-            if not pygame.mixer.get_init():
-                pygame.mixer.init()
-            self.rate, _, self.channels = pygame.mixer.get_init()
-            self.low = self._tone(LOW_BEEP_HZ, 0.18)
-            self.high = self._tone(HIGH_BEEP_HZ, 0.10)
-            self.enabled = True
-        except Exception as exc:          # no audio device -> run silently
-            print('sound disabled:', exc)
+        if winsound is not None:
+            # Windows: the built-in beep works reliably, no audio setup needed
+            self.backend = 'winsound'
+            print('sound: winsound (Windows beep)')
+        else:
+            try:
+                if not pygame.mixer.get_init():
+                    pygame.mixer.init(44100, -16, 1, 512)
+                self.rate, _, self.channels = pygame.mixer.get_init()
+                self.low = self._tone(LOW_BEEP_HZ, 0.18)
+                self.high = self._tone(HIGH_BEEP_HZ, 0.10)
+                self.backend = 'pygame'
+                print('sound: pygame.mixer (%d Hz, %d channel(s))' % (self.rate, self.channels))
+            except Exception as exc:
+                print('sound disabled:', exc)
+        self.test()
 
-    def _tone(self, freq, duration, volume=0.4):
+    def _tone(self, freq, duration, volume=0.6):
         n = int(self.rate * duration)
         fade = max(1, int(self.rate * 0.005))     # 5 ms fade in/out, avoids clicks
         samples = array.array('h')
@@ -103,21 +121,36 @@ class Beeper:
             samples.extend([value] * self.channels)
         return pygame.mixer.Sound(buffer=samples.tobytes())
 
+    def _play(self, high):
+        if self.backend == 'pygame':
+            (self.high if high else self.low).play()
+        elif self.backend == 'winsound':
+            freq, ms = (HIGH_BEEP_HZ, 100) if high else (LOW_BEEP_HZ, 180)
+            # winsound.Beep blocks, so run it in a thread to keep the simulation smooth
+            threading.Thread(target=winsound.Beep, args=(freq, ms), daemon=True).start()
+
+    def test(self):
+        """Short low + high beep at start-up, so you can hear that sound works."""
+        if self.backend:
+            self._play(False)
+            time.sleep(0.3)
+            self._play(True)
+
     def update(self, state, moving, throttle_blocked):
         """Call once per frame; plays a beep pattern that matches the situation."""
-        if not self.enabled:
+        if not self.backend:
             return
         if throttle_blocked:
-            sound, interval = self.high, 0.2      # driver presses W while AEB holds the car
+            high, interval = True, 0.2        # driver presses W while AEB holds the car
         elif state == AebState.FULL_BRAKE and moving:
-            sound, interval = self.high, 0.25     # full emergency braking
+            high, interval = True, 0.25       # full emergency braking
         elif state == AebState.PARTIAL_BRAKE:
-            sound, interval = self.low, 0.5       # partial braking
+            high, interval = False, 0.5       # partial braking
         else:
-            return                                # NORMAL, FCW (message only), silent hold
+            return                            # NORMAL, FCW (message only), silent hold
         now = time.time()
         if now >= self.next_beep:
-            sound.play()
+            self._play(high)
             self.next_beep = now + interval
 
 
@@ -154,7 +187,7 @@ class AutoBrakeVehicle:
         # --- Forward obstacle detector ---
         obstacle_bp = self.blueprint_library.find('sensor.other.obstacle')
         obstacle_bp.set_attribute('distance', str(SENSOR_RANGE))
-        obstacle_bp.set_attribute('hit_radius', '0.3')
+        obstacle_bp.set_attribute('hit_radius', str(SENSOR_HIT_RADIUS))
         obstacle_bp.set_attribute('only_dynamics', 'false')  # also static objects (walls, buildings)
         # Sensor just in front of the bumper and high enough that the sweep does not touch
         # the car's own body or the road surface (otherwise it reports an obstacle at 0 m).
