@@ -108,3 +108,44 @@ def test_custom_config_thresholds():
     ctrl = AebController(cfg)
     state, brake = ctrl.update(15.0, 10.0)       # TTC 1.5 s
     assert state == AebState.PARTIAL_BRAKE and brake == 0.5
+
+
+# ---------------------------------------------------------------- standstill hold
+
+def test_full_brake_holds_at_standstill_while_obstacle_is_close():
+    # regression: after an AEB stop the driver pressed W and drove into the obstacle
+    ctrl = AebController()
+    ctrl.update(5.0, 10.0)                       # FULL_BRAKE
+    state, brake = ctrl.update(1.5, 0.0)         # stopped 1.5 m before the obstacle
+    assert state == AebState.FULL_BRAKE and brake == 1.0
+    assert ctrl.holding
+
+
+def test_hold_stays_active_when_driver_starts_rolling_towards_obstacle():
+    ctrl = AebController()
+    ctrl.update(5.0, 10.0)
+    ctrl.update(1.5, 0.0)                        # hold
+    state, brake = ctrl.update(1.4, 0.5)         # creeping forward: still too close
+    assert state == AebState.FULL_BRAKE and brake == 1.0
+
+
+def test_hold_released_when_obstacle_moves_away():
+    ctrl = AebController()
+    ctrl.update(5.0, 10.0)
+    ctrl.update(1.5, 0.0)                        # hold
+    state, brake = ctrl.update(6.0, 0.0)         # lead car drove off
+    assert state == AebState.NORMAL and brake == 0.0
+    assert not ctrl.holding
+
+
+def test_obstacle_closer_than_min_gap_triggers_full_brake():
+    ctrl = AebController()
+    state, brake = ctrl.update(1.8, 0.0)         # standing right behind an object
+    assert state == AebState.FULL_BRAKE and brake == 1.0
+    assert ctrl.holding
+
+
+def test_obstacle_beyond_min_gap_at_standstill_stays_normal():
+    ctrl = AebController()
+    assert ctrl.update(3.0, 0.0) == (AebState.NORMAL, 0.0)
+    assert not ctrl.holding
