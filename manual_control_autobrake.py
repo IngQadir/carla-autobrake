@@ -11,12 +11,15 @@ Controls:
     ESC or Q     - quit
 
 Behavior (decision logic lives in aeb_logic.py):
-    TTC < 2.6 s  -> FCW: flashing warning on the HUD
-    TTC < 1.6 s  -> partial braking (40 %), throttle cut
-    TTC < 0.8 s  -> full braking, held until the car is at standstill
+    TTC < 2.6 s  -> FCW: flashing warning on the HUD (message only)
+    TTC < 1.6 s  -> partial braking (40 %), throttle cut, message + low beep
+    TTC < 0.8 s  -> full braking, held until the car is at standstill, message + high beep
+    Standstill hold: while the obstacle is still close, the brake stays on and W is blocked;
+    pressing W then shows "ACCELERATOR BLOCKED" and beeps. Reverse (S) is still allowed.
 TTC = distance / closing speed, using the speed of the object ahead.
 """
 
+import array
 import glob
 import math
 import os
@@ -52,6 +55,9 @@ WINDOW_WIDTH = 960
 WINDOW_HEIGHT = 540
 VEHICLE_BLUEPRINT = 'vehicle.tesla.model3'
 DEBUG = False                 # print every detected obstacle to the console
+SOUND = True                  # warning beeps (set False to mute)
+LOW_BEEP_HZ = 600             # partial braking
+HIGH_BEEP_HZ = 1800           # full braking / accelerator blocked
 
 STATE_COLORS = {
     AebState.NORMAL: (60, 255, 60),
@@ -65,6 +71,54 @@ STATE_TEXT = {
     AebState.PARTIAL_BRAKE: 'AEB: PARTIAL BRAKING',
     AebState.FULL_BRAKE: 'AEB: FULL BRAKING',
 }
+HOLD_TEXT = 'AEB: HOLD - OBSTACLE AHEAD'
+BLOCKED_TEXT = 'ACCELERATOR BLOCKED BY AEB!'
+
+
+class Beeper:
+    """Generates simple warning tones with pygame.mixer (no sound files needed)."""
+
+    def __init__(self):
+        self.enabled = False
+        self.next_beep = 0.0
+        if not SOUND:
+            return
+        try:
+            if not pygame.mixer.get_init():
+                pygame.mixer.init()
+            self.rate, _, self.channels = pygame.mixer.get_init()
+            self.low = self._tone(LOW_BEEP_HZ, 0.18)
+            self.high = self._tone(HIGH_BEEP_HZ, 0.10)
+            self.enabled = True
+        except Exception as exc:          # no audio device -> run silently
+            print('sound disabled:', exc)
+
+    def _tone(self, freq, duration, volume=0.4):
+        n = int(self.rate * duration)
+        fade = max(1, int(self.rate * 0.005))     # 5 ms fade in/out, avoids clicks
+        samples = array.array('h')
+        for i in range(n):
+            env = min(1.0, i / fade, (n - i) / fade)
+            value = int(32767 * volume * env * math.sin(2 * math.pi * freq * i / self.rate))
+            samples.extend([value] * self.channels)
+        return pygame.mixer.Sound(buffer=samples.tobytes())
+
+    def update(self, state, moving, throttle_blocked):
+        """Call once per frame; plays a beep pattern that matches the situation."""
+        if not self.enabled:
+            return
+        if throttle_blocked:
+            sound, interval = self.high, 0.2      # driver presses W while AEB holds the car
+        elif state == AebState.FULL_BRAKE and moving:
+            sound, interval = self.high, 0.25     # full emergency braking
+        elif state == AebState.PARTIAL_BRAKE:
+            sound, interval = self.low, 0.5       # partial braking
+        else:
+            return                                # NORMAL, FCW (message only), silent hold
+        now = time.time()
+        if now >= self.next_beep:
+            sound.play()
+            self.next_beep = now + interval
 
 
 def speed_along(velocity, forward):
@@ -81,6 +135,7 @@ class AutoBrakeVehicle:
         self.aeb = AebController()
         self.ego_speed = 0.0
         self.object_speed = 0.0
+        self.throttle_blocked = False   # driver presses W while AEB holds the car
 
         # --- Spawn the vehicle ---
         vehicle_bp = self.blueprint_library.filter(VEHICLE_BLUEPRINT)[0]
@@ -186,6 +241,8 @@ class AutoBrakeVehicle:
         distance, ego_speed, object_speed = self._measure()
         state, aeb_brake = self.aeb.update(distance, max(ego_speed, 0.0), object_speed)
 
+        self.throttle_blocked = keys[K_w] and state == AebState.FULL_BRAKE
+
         if aeb_brake > 0.0 and not reverse:
             throttle = 0.0                     # AEB overrides the driver's throttle
             brake = max(brake, aeb_brake)      # driver may always brake harder
@@ -201,21 +258,31 @@ class AutoBrakeVehicle:
                 actor.destroy()
 
 
+def draw_banner(display, big_font, message, color, y):
+    banner = pygame.Surface((WINDOW_WIDTH, 50), pygame.SRCALPHA)
+    banner.fill((*color, 170))
+    display.blit(banner, (0, y - 25))
+    text = big_font.render(message, True, (255, 255, 255))
+    display.blit(text, text.get_rect(center=(WINDOW_WIDTH // 2, y)))
+
+
 def draw_hud(display, font, big_font, car):
     state = car.aeb.state
     color = STATE_COLORS[state]
+    message = HOLD_TEXT if car.aeb.holding else STATE_TEXT[state]
 
-    # Flashing banner for warning / braking
-    if state != AebState.NORMAL and int(time.time() * 4) % 2 == 0:
-        banner = pygame.Surface((WINDOW_WIDTH, 50), pygame.SRCALPHA)
-        banner.fill((*color, 170))
-        display.blit(banner, (0, WINDOW_HEIGHT // 2 - 25))
-        text = big_font.render(STATE_TEXT[state], True, (255, 255, 255))
-        display.blit(text, text.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2)))
+    # Flashing banner for warning / braking (steady while the car is held)
+    if state != AebState.NORMAL and (car.aeb.holding or int(time.time() * 4) % 2 == 0):
+        draw_banner(display, big_font, message, color, WINDOW_HEIGHT // 2)
+
+    # Driver presses W while AEB holds the car
+    if car.throttle_blocked and int(time.time() * 6) % 2 == 0:
+        draw_banner(display, big_font, BLOCKED_TEXT, STATE_COLORS[AebState.FULL_BRAKE],
+                    WINDOW_HEIGHT // 2 + 60)
 
     ttc = car.aeb.ttc
     lines = [
-        (STATE_TEXT[state], color),
+        (message, color),
         ('Speed: %5.1f km/h' % (car.ego_speed * 3.6), (255, 255, 255)),
         ('Obstacle: ' + ('%.1f m' % car.obstacle_distance
                          if car._obstacle_is_fresh() and car.obstacle_distance is not None else '--'),
@@ -229,6 +296,7 @@ def draw_hud(display, font, big_font, car):
 
 
 def main():
+    pygame.mixer.pre_init(44100, -16, 1, 512)   # mono 16-bit for the warning beeps
     pygame.init()
     display = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
     pygame.display.set_caption('CARLA - FCW / AEB (Time-to-Collision)')
@@ -243,6 +311,7 @@ def main():
         car = AutoBrakeVehicle(world)
         font = pygame.font.SysFont('Arial', 20)
         big_font = pygame.font.SysFont('Arial', 32, bold=True)
+        beeper = Beeper()
 
         running = True
         while running:
@@ -256,6 +325,8 @@ def main():
 
             keys = pygame.key.get_pressed()
             car.vehicle.apply_control(car.get_control(keys))
+            beeper.update(car.aeb.state, car.ego_speed > car.aeb.cfg.standstill_speed,
+                          car.throttle_blocked)
 
             if car.surface is not None:
                 display.blit(car.surface, (0, 0))
