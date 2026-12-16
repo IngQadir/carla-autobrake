@@ -46,6 +46,27 @@ Design rules of the state machine:
   reversing (`S`) is always possible.
 - **Driver can always brake harder**, never weaker: `brake = max(driver, AEB)`.
 
+### Warning sounds
+
+| Situation | Sound |
+|---|---|
+| `FCW` | none – visual warning only |
+| `PARTIAL_BRAKE` | low beep (600 Hz) every 0.5 s |
+| `FULL_BRAKE` while moving | high beep (1800 Hz) every 0.25 s |
+| Standstill hold, driver presses `W` | fast high beep every 0.2 s + "ACCELERATOR BLOCKED BY AEB!" |
+
+The tones are generated in code (no sound files): Windows' built-in `winsound.Beep` on Windows,
+`pygame.mixer` elsewhere. A short low + high test beep plays at start-up, and the console prints which
+sound system is used. Set `SOUND = False` in `manual_control_autobrake.py` to mute.
+
+### Sensor
+
+A CARLA obstacle sensor (`sensor.other.obstacle`) mounted in front of the bumper looks **80 m** ahead with a
+narrow sweep (0.6 m half width) that stays inside the own lane. 80 m allows a 2.6 s warning even for an
+oncoming vehicle at about 30 m/s closing speed. Vehicles passing in the opposite lane are, by design, not
+treated as obstacles. AEB can only stop the own car: it cannot prevent a collision if another vehicle keeps
+driving into it.
+
 ## Architecture
 
 ```mermaid
@@ -78,6 +99,11 @@ Requirements: CARLA **0.9.14** and the Python version matching your CARLA build
 (3.7 for the prebuilt 0.9.14 package). The commands below run in a **WSL (Ubuntu) terminal** on Windows:
 CARLA and Python 3.7 are installed on the Windows side and started from WSL with `.exe`.
 
+Before you start:
+- Replace `<your-windows-user>` with your Windows user name.
+- Run the commands from your home folder (`cd ~`), not from `C:\Windows\System32`, where no folders can be created.
+- Steps 4 and 5 each need their **own** terminal tab: do not paste the whole block into one terminal.
+
 ```bash
 # 0. Clone the repository and point to your CARLA folder (Windows path as seen from WSL)
 git clone https://github.com/IngQadir/carla-autobrake.git
@@ -105,6 +131,18 @@ py.exe -3.7 manual_control_autobrake.py
 
 Set `CARLA=...` again in every new terminal. To stop: `ESC` in the pygame window, `Ctrl+C` in the traffic
 terminal, then close CARLA.
+
+The console should show `FCW/AEB script, sound version 3` at start-up – if not, an old copy of the script
+is running.
+
+**Troubleshooting**
+
+| Problem | Cause / fix |
+|---|---|
+| `time-out of 10000ms while waiting for the simulator` | CARLA is not ready, or **two CARLA instances** are running and block port 2000. Check with `tasklist \| findstr /I carla` (PowerShell); close all with `taskkill /IM CarlaUE4-Win64-Shipping.exe /F`, then start CARLA **once** and wait until the city is visible. |
+| `No module named carla` | Wrong Python – use `py.exe -3.7`. |
+| No other vehicles on the road | `generate_traffic.py` (step 4) is not running. |
+| No beep | Check the Windows volume; the start-up line `sound: ...` shows which sound system is used. |
 
 | Key | Function |
 |---|---|
