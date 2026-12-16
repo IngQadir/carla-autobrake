@@ -70,19 +70,37 @@ docs/demo.gif                 demo recording
 
 ## Running it
 
-Requirements: CARLA **0.9.14** (Windows or Linux) and the Python version matching your CARLA build
-(3.7 for the prebuilt 0.9.14 package).
+Requirements: CARLA **0.9.14** and the Python version matching your CARLA build
+(3.7 for the prebuilt 0.9.14 package). The commands below run in a **WSL (Ubuntu) terminal** on Windows:
+CARLA and Python 3.7 are installed on the Windows side and started from WSL with `.exe`.
 
 ```bash
-# 1. Install the CARLA client and pygame
-py -3.7 -m pip install <CARLA>/PythonAPI/carla/dist/carla-0.9.14-cp37-cp37m-win_amd64.whl pygame
+# 0. Clone the repository and point to your CARLA folder (Windows path as seen from WSL)
+git clone https://github.com/IngQadir/carla-autobrake.git
+CARLA=/mnt/c/Users/<your-windows-user>/Downloads/WindowsNoEditor
 
-# 2. Start the simulator
-<CARLA>/CarlaUE4.exe
+# 1. Install the CARLA client and pygame into Windows Python 3.7 (one time only)
+cd "$CARLA"
+py.exe -3.7 -m pip install PythonAPI/carla/dist/carla-0.9.14-cp37-cp37m-win_amd64.whl pygame numpy
+cd -
 
-# 3. Copy aeb_logic.py and manual_control_autobrake.py into <CARLA>/PythonAPI/examples and run
-py -3.7 manual_control_autobrake.py
+# 2. Copy the two scripts into CARLA's examples folder
+cp carla-autobrake/aeb_logic.py carla-autobrake/manual_control_autobrake.py "$CARLA/PythonAPI/examples/"
+
+# 3. Start the simulator (wait until the city has loaded)
+"$CARLA/CarlaUE4.exe" < /dev/null > /dev/null 2>&1 &
+
+# 4. In a second WSL terminal: spawn traffic, so there is something to warn and brake for
+cd "$CARLA/PythonAPI/examples"
+py.exe -3.7 generate_traffic.py -n 30 -w 10
+
+# 5. In a third WSL terminal: start the FCW/AEB vehicle
+cd "$CARLA/PythonAPI/examples"
+py.exe -3.7 manual_control_autobrake.py
 ```
+
+Set `CARLA=...` again in every new terminal. To stop: `ESC` in the pygame window, `Ctrl+C` in the traffic
+terminal, then close CARLA.
 
 | Key | Function |
 |---|---|
@@ -97,7 +115,12 @@ to the console.
 
 ## Testing
 
+The decision logic has no CARLA dependency, so the unit tests run with the Linux Python inside WSL:
+
 ```bash
+cd carla-autobrake
+python3 -m venv .venv            # if missing: sudo apt install -y python3-venv
+source .venv/bin/activate
 pip install pytest pytest-cov
 python -m pytest -v --cov=aeb_logic --cov-report=term-missing
 ```
