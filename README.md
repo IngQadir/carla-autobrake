@@ -26,12 +26,13 @@ TTC = distance / closing speed        closing speed = v_ego - v_object
 If the gap is not shrinking (same speed, object faster, or the car is standing still), TTC is infinite and the
 system stays passive.
 
-| Stage | Condition | Action |
-|---|---|---|
-| `NORMAL` | TTC ≥ 2.6 s | none |
-| `FCW` | TTC < 2.6 s | flashing collision warning on the HUD |
-| `PARTIAL_BRAKE` | TTC < 1.6 s | 40 % brake, throttle cut |
-| `FULL_BRAKE` | TTC < 0.8 s | 100 % brake, held until standstill |
+| Stage | Condition | Action | Driver feedback |
+|---|---|---|---|
+| `NORMAL` | TTC ≥ 2.6 s | none | – |
+| `FCW` | TTC < 2.6 s | none (warning only) | flashing message |
+| `PARTIAL_BRAKE` | TTC < 1.6 s | 40 % brake, throttle cut | message + low beep |
+| `FULL_BRAKE` | TTC < 0.8 s, or obstacle closer than 2 m | 100 % brake, held until standstill | message + high beep |
+| Standstill hold | stopped by `FULL_BRAKE`, obstacle still closer than 4 m | brake stays on, accelerator (W) blocked | "AEB: HOLD" message; pressing W → "ACCELERATOR BLOCKED" + high beep |
 
 Design rules of the state machine:
 
@@ -40,6 +41,9 @@ Design rules of the state machine:
 - **De-escalate with hysteresis** – a stage is left only when TTC is 0.3 s above its threshold, so the warning
   does not flicker.
 - **Hold full braking until standstill**, as in production AEB systems.
+- **Standstill hold** – after an AEB stop the brake stays on and the accelerator is blocked while the
+  obstacle is still within 4 m. It is released when the obstacle moves away or disappears;
+  reversing (`S`) is always possible.
 - **Driver can always brake harder**, never weaker: `brake = max(driver, AEB)`.
 
 ## Architecture
@@ -63,7 +67,7 @@ part small and fully unit-testable, and the simulator script only does sensing, 
 ```
 aeb_logic.py                  TTC calculation + FCW/AEB state machine (no CARLA dependency)
 manual_control_autobrake.py   CARLA client: sensors, driver input, arbitration, HUD
-tests/test_aeb_logic.py       pytest unit tests (17 tests, 100 % coverage of aeb_logic.py)
+tests/test_aeb_logic.py       pytest unit tests (22 tests, 100 % coverage of aeb_logic.py)
 .github/workflows/tests.yml   CI: runs the tests on Python 3.10 / 3.11 / 3.12 on every push
 docs/demo.gif                 demo recording
 ```
@@ -127,7 +131,7 @@ python -m pytest -v --cov=aeb_logic --cov-report=term-missing
 
 The tests cover the TTC formula (static and moving objects, not closing, no object), every stage, direct
 escalation to full braking, hysteresis, brake hold until standstill, custom thresholds, and a regression test
-for a bug found in simulation (see below).
+for bugs found in simulation, and the standstill hold (see below).
 
 ## Lessons learned
 
@@ -136,6 +140,11 @@ the obstacle sensor reporting an object at **0.0 m**: it was mounted inside the 
 logic returned TTC = 0 for zero distance even without any closing speed.
 Fixes: sensor moved in front of the bumper and raised, implausible readings and self-hits filtered, and TTC
 now checks the closing speed first. A regression test makes sure the bug cannot come back.
+
+A second issue showed up while driving: after an AEB stop the system returned to `NORMAL` (TTC is infinite at
+standstill), so pressing `W` drove the car straight into the obstacle. Fix: a standstill hold that keeps full
+braking and blocks the accelerator while the obstacle is still close, plus a minimum-gap rule (< 2 m always
+means full braking). Regression tests cover both.
 
 ## Possible extensions
 
