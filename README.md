@@ -143,9 +143,6 @@ is running.
 | `SPACE` | handbrake |
 | `ESC` / `Q` | quit |
 
-Set `DEBUG = True` in `manual_control_autobrake.py` to print every detected object (type, distance, TTC)
-to the console.
-
 ## Testing
 
 The decision logic has no CARLA dependency, so the unit tests run with the Linux Python inside WSL:
