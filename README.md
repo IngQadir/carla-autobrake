@@ -135,15 +135,6 @@ terminal, then close CARLA.
 The console should show `FCW/AEB script, sound version 3` at start-up – if not, an old copy of the script
 is running.
 
-**Troubleshooting**
-
-| Problem | Cause / fix |
-|---|---|
-| `time-out of 10000ms while waiting for the simulator` | CARLA is not ready, or **two CARLA instances** are running and block port 2000. Check with `tasklist \| findstr /I carla` (PowerShell); close all with `taskkill /IM CarlaUE4-Win64-Shipping.exe /F`, then start CARLA **once** and wait until the city is visible. |
-| `No module named carla` | Wrong Python – use `py.exe -3.7`. |
-| No other vehicles on the road | `generate_traffic.py` (step 4) is not running. |
-| No beep | Check the Windows volume; the start-up line `sound: ...` shows which sound system is used. |
-
 | Key | Function |
 |---|---|
 | `W` | throttle |
